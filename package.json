@@ -1,0 +1,9 @@
+{
+  "name": "lights-on-clinic-data",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/shape.test.ts tests/hours.test.ts",
+    "data": "node data-pipeline/build.mjs --out site/data"
+  }
+}
