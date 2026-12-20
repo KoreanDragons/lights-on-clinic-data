@@ -84,7 +84,7 @@ async function getXml(name, apiPath, params) {
   if (cacheFile && existsSync(cacheFile)) return readFile(cacheFile, 'utf8');
   const q = new URLSearchParams({ serviceKey: KEY, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) });
   let lastError;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
     try {
       calls += 1;
       const res = await fetch(`${BASE}${apiPath}?${q}`, { signal: AbortSignal.timeout(180_000) });
@@ -174,7 +174,7 @@ try {
 }
 if (holidays.length === 0) throw new Error('공휴일 목록이 비어 있다(지난 파일도 없음). 공휴일 없이 굽지 않는다.');
 
-// 심평원 병원정보(의사 수·전문의 수·개설일). 못 받으면 병원 정보 칸 없이 굽는다
+// 심평원 병원정보(의사 수·전문의 수·개설일). 못 받으면 지난 파일의 값을 이어 쓰고(--prev), 지난 값도 없으면 병원 정보 칸 없이 굽는다
 let hiraRows = [];
 if (!flag('skip-hira')) {
   try {
@@ -261,13 +261,16 @@ for (const region of regions.values()) {
   }
 }
 const matchRate = hospitalCount ? matched / hospitalCount : 0;
+// 심평원 자료를 이번에 한 줄도 못 받았으면(작업 서버에서 응답 코드 99로 끊긴 적이 있다, 2026-12-20)
+// 지난 파일의 병원 정보를 기관 번호로 이어 쓴다. 지난 파일에 병원 정보가 있을 때만.
+const hiraCarried = hiraRows.length === 0 && prevIndex?.hira === true;
 // 맞춘 비율이 60%에 못 미치면 병원 정보 칸을 싣지 않는다(PRD 세부 규칙)
-const withHira = matchRate >= 0.6;
+const withHira = hiraCarried || matchRate >= 0.6;
 if (!withHira) for (const region of regions.values()) for (const h of region.h) delete h.q;
 
 const pharmacyCount = [...regions.values()].reduce((sum, r) => sum + r.p.length, 0);
 console.log(`병·의원 ${hospitalCount}곳(뺀 것 ${skipped.hospital}), 약국 ${pharmacyCount}곳(뺀 것 ${skipped.pharmacy}), 동네 ${regions.size}곳`);
-console.log(`심평원 맞춘 비율 ${(matchRate * 100).toFixed(1)}% → 병원 정보 칸 ${withHira ? '싣는다' : '싣지 않는다'}`);
+console.log(hiraCarried ? '심평원 자료를 못 받아 지난 파일의 병원 정보를 이어 쓴다' : `심평원 맞춘 비율 ${(matchRate * 100).toFixed(1)}% → 병원 정보 칸 ${withHira ? '싣는다' : '싣지 않는다'}`);
 if (unknownSido.size) console.log('주소를 못 읽은 앞머리:', [...unknownSido.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12));
 
 // 지난번의 절반 아래로 줄면 잘못 받은 것으로 본다
@@ -287,12 +290,21 @@ await rm(path.join(OUT, 'r'), { recursive: true, force: true });
 await mkdir(path.join(OUT, 'r'), { recursive: true });
 
 const indexRegions = [];
+let carried = 0;
 for (const region of regions.values()) {
-  // 진료과목을 못 받은 실행이면 지난 파일의 값을 이어 쓴다
-  if (!deptOk) {
+  // 진료과목이나 심평원 자료를 못 받은 실행이면 지난 파일의 값을 이어 쓴다
+  if (!deptOk || hiraCarried) {
     const before = await readPrev(`r/${region.id}.json`);
-    const old = new Map((before?.h ?? []).map((h) => [h.i, h.d]));
-    for (const h of region.h) h.d |= old.get(h.i) ?? 0;
+    const old = new Map((before?.h ?? []).map((h) => [h.i, h]));
+    for (const h of region.h) {
+      const was = old.get(h.i);
+      if (!was) continue;
+      if (!deptOk) h.d |= was.d ?? 0;
+      if (hiraCarried && Array.isArray(was.q)) {
+        h.q = was.q;
+        carried += 1;
+      }
+    }
   }
   const all = [...region.h, ...region.p];
   const byDong = new Map();
@@ -320,6 +332,7 @@ indexRegions.sort((a, b) => SIDO_ORDER.indexOf(a.s) - SIDO_ORDER.indexOf(b.s) ||
 await writeFile(path.join(OUT, 'index.json'), JSON.stringify({ v: 1, date: TODAY, hira: withHira, holidays, regions: indexRegions }));
 await writeFile(
   path.join(OUT, 'build.json'),
-  JSON.stringify({ date: TODAY, run: RUN, hospitals: hospitalCount, pharmacies: pharmacyCount, regions: regions.size, hiraMatch: Math.round(matchRate * 1000) / 10, hira: withHira, dept: deptOk, calls }),
+  JSON.stringify({ date: TODAY, run: RUN, hospitals: hospitalCount, pharmacies: pharmacyCount, regions: regions.size, hiraMatch: hiraCarried ? (prevBuild?.hiraMatch ?? 0) : Math.round(matchRate * 1000) / 10, hira: withHira, hiraCarried, dept: deptOk, calls }),
 );
+if (hiraCarried) console.log(`지난 병원 정보를 이어 쓴 곳 ${carried}곳`);
 console.log(`쓰기 끝: ${OUT} (API 호출 ${calls}번)`);
