@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { addressParts, hoursOf, normName, parseItems, plainDong, regionId, sameInstitution, shapeHospital, shapePharmacy, telOf, totalCount } from '../src/lib/shape.ts';
+import { addressParts, hoursOf, isPed, mergeHours, normName, parseItems, pedAskOrder, pedSpecialists, plainDong, regionId, sameInstitution, shapeHospital, shapePharmacy, telOf, totalCount } from '../src/lib/shape.ts';
 import { isRegionId, openRegionFile, parseIndexFile } from '../src/lib/places.ts';
 
 test('주소에서 시·도, 시군구, 동을 읽는다', () => {
@@ -60,7 +60,7 @@ test('전화번호: 틀린 번호는 비운다', () => {
 });
 
 test('심평원 자료 맞추기: 이름·좌표·전화', () => {
-  const hira = { name: normName('의료법인 가산의료재단 광동병원'), tel: '0222224888', lat: 37.5143, lon: 127.0621, doctors: 10, specialists: 8, year: 1994 };
+  const hira = { key: '', name: normName('의료법인 가산의료재단 광동병원'), tel: '0222224888', lat: 37.5143, lon: 127.0621, doctors: 10, specialists: 8, year: 1994 };
   const me = { name: normName('(의)가산의료재단광동병원'), tel: '0222224888', lat: 37.51428, lon: 127.06215 };
   assert.equal(sameInstitution(me, hira), true);
   assert.equal(sameInstitution({ ...me, tel: '', lat: 37.52 }, hira), false);
@@ -76,4 +76,46 @@ test('데이터 파일 읽기: 틀린 줄은 건너뛰고, 틀린 파일은 null
   assert.equal(parseIndexFile({ date: '2026-12-20', regions: [] }), null);
   const index = parseIndexFile({ date: '2026-12-20', holidays: [{ d: '20261225', n: '기독탄신일' }, { d: 'x' }], regions: [{ id: 'r1bdw8ce', s: '서울', n: '강남구', y: 37.5, x: 127.03, h: 3, p: 1 }] });
   assert.deepEqual(index?.holidays, [{ d: 20261225, n: '성탄절' }]);
+});
+
+test('달빛 진료 시간 합치기: 이어지면 한 칸, 떨어지면 둘째 시간표', () => {
+  // 월 이어짐, 화 안에 듦, 수 떨어짐, 목 신고만, 금 달빛만, 토 겹침, 일 자정 넘김
+  const reported = '09001800,14002300,08301730,09001800,,09001500,18000200,';
+  const moon = '18002400,18002300,18002300,,18002300,09001800,19002300,10001800';
+  assert.deepEqual(mergeHours(reported, moon), { w: '09002400,14002300,08301730,09001800,18002300,09001800,18000200,10001800', w2: ',,18002300,,,,,' });
+  assert.deepEqual(mergeHours('09001800,,,,,,,', ',,,,,,,'), { w: '09001800,,,,,,,', w2: '' });
+});
+
+test('소아과 가리기: 이름·달빛·소아 전문의. 치과와 한의원은 이름에 소아가 있어도 아니다', () => {
+  const h = (n: string, t = 'C', w = '09001800,,,,,,,') => ({ n, t, w });
+  assert.equal(isPed(h('맘소아청소년과의원'), false, 0), true);
+  assert.equal(isPed(h('키즈소아치과의원', 'N'), false, 0), false);
+  assert.equal(isPed(h('최소아한의원', 'G'), false, 0), false);
+  assert.equal(isPed(h('치과소아의원'), false, 1), false);
+  assert.equal(isPed(h('바른내과의원'), false, 0), false);
+  assert.equal(isPed(h('바른내과의원'), false, 1), true);
+  assert.equal(isPed(h('24시열린의원'), true, 0), true);
+  // 하루 종일 연다고 신고한 병원은 응급실 시간일 수 있어 뺀다. 달빛어린이병원이면 넣는다
+  assert.equal(isPed(h('큰병원', 'A', '00002400,,,,,,,'), false, 5), false);
+  assert.equal(isPed(h('큰병원', 'A', '00002400,,,,,,,'), true, 5), true);
+  assert.equal(isPed(h('큰병원', 'A'), false, 5), true);
+});
+
+test('소아 전문의를 물어볼 차례', () => {
+  const h = (n: string, t: string, d: number, specialists?: number) => ({ n, t, d, q: specialists === undefined ? undefined : [3, specialists, 2000] });
+  assert.equal(pedAskOrder(h('큰병원', 'A', 1, 40)), 0);
+  assert.equal(pedAskOrder(h('성모아이들의원', 'C', 1, 1)), 1);
+  assert.equal(pedAskOrder(h('바른내과의원', 'C', 1, 2)), 2);
+  assert.equal(pedAskOrder(h('바른내과의원', 'C', 1, 1)), 3);
+  for (const no of [h('맘소아과의원', 'C', 1, 1), h('바른내과의원', 'C', 1, 0), h('바른내과의원', 'C', 1), h('바른내과의원', 'C', 2, 1), h('요양', 'D', 1, 2), h('한방', 'E', 1, 2)]) assert.equal(pedAskOrder(no), null);
+  assert.equal(pedSpecialists([{ dgsbjtCd: '01', dgsbjtPrSdrCnt: '3' }, { dgsbjtCd: '11', dgsbjtPrSdrCnt: '2' }]), 2);
+  assert.equal(pedSpecialists([]), 0);
+});
+
+test('옆 동네 줄은 자기 동네 id 를 들고 있어야 읽는다', () => {
+  const row = { i: 'A1', n: '옆소아과의원', t: 'C', d: 1, g: '', y: 37.5, x: 127, w: '09001800,,,,,,,', c: 1, b: 1, w2: '19002100,,,,,,,' };
+  const file = openRegionFile({ v: 1, id: 'r1bdw8ce', s: '서울', n: '강남구', date: '2026-12-26', y: 37.5, x: 127.03, dongs: [], h: [], p: [], nh: [{ ...row, r: 'r0nijwri', rn: '서울 송파구' }, row], np: [{ ...row, r: 'bad', rn: 'x' }] });
+  assert.equal(file?.nh.length, 1);
+  assert.deepEqual([file?.nh[0].r, file?.nh[0].rn, file?.nh[0].ped, file?.nh[0].moon, file?.nh[0].week[0]?.gap], ['r0nijwri', '서울 송파구', true, true, [1080, 1140]]);
+  assert.equal(file?.np.length, 0);
 });

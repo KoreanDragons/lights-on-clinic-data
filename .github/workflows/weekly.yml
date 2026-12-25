@@ -6,6 +6,7 @@
 #   한 번에 하나씩 차례로 해 보다가 닿는 서버에서 받는다. 먼저 받은 시도가 build.json 에 실행 번호를 적으면 나머지는 건너뛴다.
 #   끝까지 못 받으면 마지막 "확인"이 실패로 끝나 저장소 주인에게 메일이 간다(자료는 지난 것이 그대로 남는다).
 # 하루 한도: 국립중앙의료원 API 1,000번. 한 번 굽는 데 약 65번이라 열두 번을 다 해도 넘지 않는다.
+# 소아 전문의 수(--ped-limit)는 심평원 API(하루 10,000번)를 쓴다. 받은 지 28일이 지난 것부터 한 주에 1,500곳씩 새로 고친다.
 # 스크립트는 다 받았을 때만 파일을 쓰고, 병·의원이나 약국 수가 지난번의 절반 아래면 쓰지 않고 실패로 끝난다(--prev).
 # 시각은 UTC 다. 한국 시간 = UTC + 9시간.
 # 필요한 저장소 비밀값: DATA_GO_KR_API_KEY(공공데이터포털 인증키).
@@ -77,7 +78,7 @@ jobs:
           DATA_GO_KR_API_KEY: ${{ secrets.DATA_GO_KR_API_KEY }}
         run: |
           rm -rf fresh && mkdir fresh
-          node data-pipeline/build.mjs --out fresh --prev site/data --run "${{ github.run_id }}"
+          node data-pipeline/build.mjs --out fresh --prev site/data --run "${{ github.run_id }}" --ped-limit 1500
           rm -rf site/data && mv fresh site/data
           touch site/.nojekyll
 

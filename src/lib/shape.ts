@@ -7,6 +7,7 @@
  *   dutyTime1s~8s·1c~8c(월~일·공휴일 시작·종료 "0900"), wgs84Lat·wgs84Lon, hpid, dutyMapimg(찾아가는 길)
  * - 진료과목은 목록 응답에 없다. 과목 조건(QD=D002 등)으로 따로 받아 기관 번호로 붙인다.
  */
+import { notMedical, pedByName } from './places.ts';
 
 const ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" };
 
@@ -218,6 +219,14 @@ export interface HospitalRow {
   m?: string;
   /** 심평원 자료: [의사 수, 전문의 수, 개설 연도] */
   q?: [number, number, number];
+  /** 소아과: 이름이 소아과이거나, 소아청소년과 전문의가 있거나, 달빛어린이병원 */
+  c?: 1;
+  /** 소아청소년과 전문의 수(심평원, 물어본 곳만) */
+  cs?: number;
+  /** 달빛어린이병원 */
+  b?: 1;
+  /** 하루에 두 번 여는 요일의 둘째 시간표(w 와 같은 꼴) */
+  w2?: string;
 }
 
 export interface PharmacyRow {
@@ -292,6 +301,8 @@ export function metersBetween(lat1: number, lon1: number, lat2: number, lon2: nu
 }
 
 export interface HiraRow {
+  /** 심평원 요양기호(암호화된 값). 과목별 전문의 수를 물을 때 쓴다 */
+  key: string;
   name: string;
   tel: string;
   lat: number;
@@ -308,6 +319,7 @@ export function shapeHira(item: Record<string, string>): HiraRow | null {
   if (!name || !Number.isFinite(lat) || !Number.isFinite(lon) || lat < 32.5 || lat > 39) return null;
   const n = (key: string) => Number(item[key] ?? 0) || 0;
   return {
+    key: item.ykiho ?? '',
     name,
     tel: digits(item.telno),
     lat,
@@ -327,6 +339,87 @@ export function sameInstitution(a: { name: string; tel: string; lat: number; lon
   const nameEq = a.name === b.name || (a.name.length >= 4 && b.name.length >= 4 && (a.name.endsWith(b.name) || b.name.endsWith(a.name)));
   const telEq = a.tel.length >= 8 && a.tel === b.tel;
   return (nameEq && near) || (nameEq && telEq) || (telEq && near);
+}
+
+// ---------- 소아과 가리기 ----------
+
+/** 이름에 다른 전문과목이 들어 있는지. 의원 이름의 과목은 그 과목 전문의만 쓸 수 있다 */
+const OTHER_SPECIALTY = /내과|이비인후과|정형외과|신경외과|성형외과|흉부외과|외과|피부과|안과|산부인과|비뇨|신경과|정신|정신건강|마취|통증|재활|영상의학|가정의학|치과|한의|한방/;
+
+/**
+ * 소아 전문의 수를 물어볼 차례. 작을수록 먼저, null 이면 묻지 않는다.
+ * 묻지 않는 곳: 소아 진료를 신고하지 않은 곳, 이름으로 이미 아는 곳, 요양·한방·한의 기관, 전문의가 한 명도 없는 곳.
+ */
+export function pedAskOrder(h: { n: string; t: string; d: number; q?: readonly number[] }): number | null {
+  if ((h.d & 1) === 0 || pedByName(h.n, h.t) || notMedical(h.n, h.t) || h.t === 'D') return null;
+  const specialists = h.q?.[1];
+  if (specialists === undefined || specialists === 0) return null;
+  if (h.t === 'A' || h.t === 'B') return 0;
+  const other = OTHER_SPECIALTY.test(h.n);
+  if (!other) return 1;
+  return specialists > 1 ? 2 : 3;
+}
+
+/** 과목별 전문의 응답에서 소아청소년과(코드 11) 전문의 수 */
+export function pedSpecialists(items: readonly Record<string, string>[]): number {
+  let count = 0;
+  for (const item of items) if (Number(item.dgsbjtCd) === 11) count += Number(item.dgsbjtPrSdrCnt ?? 0) || 0;
+  return count;
+}
+
+function slotMinutes(part: string): [number, number] | null {
+  if (!/^\d{8}$/.test(part)) return null;
+  const s = Number(part.slice(0, 2)) * 60 + Number(part.slice(2, 4));
+  const c = Number(part.slice(4, 6)) * 60 + Number(part.slice(6));
+  return [s, c <= s ? c + 1440 : c];
+}
+
+const slotCode = (s: number, c: number): string => {
+  const two = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}${String(min % 60).padStart(2, '0')}`;
+  return two(s) + two(c > 1440 ? c - 1440 : c);
+};
+
+/**
+ * 신고한 시간(w)과 달빛 진료 시간을 요일마다 합친다.
+ * 겹치거나 바로 이어지면 한 칸으로, 한쪽만 있으면 있는 쪽으로. 사이가 비면 첫 시간은 w 에, 뒤 시간은 w2 에 둔다.
+ */
+export function mergeHours(reported: string, moon: string): { w: string; w2: string } {
+  const a = reported.split(',');
+  const b = moon.split(',');
+  const first: string[] = [];
+  const second: string[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    const x = slotMinutes(a[i] ?? '');
+    const y = slotMinutes(b[i] ?? '');
+    let gap = '';
+    if (!x || !y) {
+      first.push(x ? a[i] : y ? b[i] : '');
+    } else {
+      const [p, q] = x[0] <= y[0] ? [x, y] : [y, x];
+      if (q[0] <= p[1]) {
+        first.push(slotCode(p[0], Math.max(p[1], q[1])));
+      } else {
+        first.push(slotCode(p[0], p[1]));
+        gap = slotCode(q[0], q[1]);
+      }
+    }
+    second.push(gap);
+  }
+  return { w: first.join(','), w2: second.some(Boolean) ? second.join(',') : '' };
+}
+
+/**
+ * 소아과로 볼지. 이름이 소아과이거나, 달빛어린이병원이거나, 소아 전문의가 있는 곳.
+ * 이름·달빛이 아닌 병원이 하루 20시간 넘게 연다고 신고했으면 응급실 시간일 수 있어 뺀다("소아과도 보는 곳"에 남는다).
+ */
+export function isPed(h: { n: string; t: string; w: string }, moon: boolean, specialists: number): boolean {
+  if (moon || pedByName(h.n, h.t)) return true;
+  if (specialists <= 0 || notMedical(h.n, h.t)) return false;
+  if (h.t !== 'A' && h.t !== 'B') return true;
+  return !h.w.split(',').some((part) => {
+    const slot = slotMinutes(part);
+    return slot !== null && slot[1] - slot[0] >= 1200;
+  });
 }
 
 export function median(values: number[]): number {

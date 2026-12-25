@@ -12,6 +12,8 @@ import type { Moment } from './kst.ts';
 export interface Slot {
   s: number;
   c: number;
+  /** 하루에 두 번 여는 곳의 쉬는 시간 [닫는 분, 다시 여는 분]. 달빛어린이병원의 저녁 진료가 낮 진료와 떨어져 있을 때 */
+  gap?: [number, number];
 }
 
 /** 월~일, 공휴일 */
@@ -53,6 +55,22 @@ export function parseWeek(text: string): Week {
   return week;
 }
 
+/** 둘째 시간표를 얹는다. 첫 칸이 닫은 뒤에 시작하는 칸만 받고, 나머지는 첫 시간표 그대로 */
+export function withSecond(week: Week, text: string): Week {
+  if (!text) return week;
+  const second = parseWeek(text);
+  return week.map((slot, i) => {
+    const more = second[i];
+    if (!slot || !more || slot.c > 1440 || more.s <= slot.c) return slot;
+    return { s: slot.s, c: more.c, gap: [slot.c, more.s] };
+  });
+}
+
+/** 그 칸 안에서 쉬는 시간인지 */
+function inGap(slot: Slot, min: number): boolean {
+  return slot.gap !== undefined && min >= slot.gap[0] && min < slot.gap[1];
+}
+
 export type Holidays = ReadonlySet<number>;
 
 /** 그날 보는 칸. 공휴일인데 공휴일 칸이 비었으면 'unknown' */
@@ -83,7 +101,9 @@ function leftAt(week: Week, at: Moment, holidays: Holidays): number | null {
   const yesterday = slotOn(week, addDays(at.ymd, -1), holidays);
   if (yesterday && yesterday !== 'unknown' && yesterday.c > 1440 && at.min < yesterday.c - 1440) left = yesterday.c - 1440 - at.min;
   const today = slotOn(week, at.ymd, holidays);
-  if (today && today !== 'unknown' && at.min >= today.s && at.min < today.c) left = Math.max(left ?? 0, today.c - at.min);
+  if (today && today !== 'unknown' && at.min >= today.s && at.min < today.c && !inGap(today, at.min)) {
+    left = Math.max(left ?? 0, (today.gap && at.min < today.gap[0] ? today.gap[0] : today.c) - at.min);
+  }
   if (left === null) return null;
   // 자정에 끝나고 다음 날 0시에 바로 여는 곳(24시간)은 이어 붙인다
   for (let day = 1; day <= 8; day += 1) {
@@ -98,6 +118,7 @@ function leftAt(week: Week, at: Moment, holidays: Holidays): number | null {
 function nextOpenAfter(week: Week, at: Moment, holidays: Holidays): NextOpen | null {
   const today = slotOn(week, at.ymd, holidays);
   if (today && today !== 'unknown' && at.min < today.s) return { ymd: at.ymd, min: today.s };
+  if (today && today !== 'unknown' && today.gap && inGap(today, at.min)) return { ymd: at.ymd, min: today.gap[1] };
   for (let day = 1; day <= 8; day += 1) {
     const ymd = addDays(at.ymd, day);
     const slot = slotOn(week, ymd, holidays);
@@ -143,6 +164,7 @@ export function durationText(minutes: number): string {
 
 /** 칸 → "09:00~18:00", 자정을 넘기면 "21:00~다음 날 02:00" */
 export function slotText(slot: Slot): string {
+  if (slot.gap) return `${hm(slot.s)}~${hm(slot.gap[0])}, ${slotText({ s: slot.gap[1], c: slot.c })}`;
   if (slot.s === 0 && slot.c === 1440) return '24시간';
   return slot.c > 1440 ? `${hm(slot.s)}~다음 날 ${hm(slot.c - 1440)}` : `${hm(slot.s)}~${hm(slot.c)}`;
 }
